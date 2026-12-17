@@ -1,0 +1,313 @@
+name: GD Mod + APK
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  mod:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [Android64, Android32]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create mod files
+        run: |
+          mkdir -p src
+          cat > mod.json <<'EOF'
+          {
+            "geode": "6.0.0",
+            "gd": { "android": "2.2091" },
+            "version": "v1.0.0",
+            "id": "popai.modmenu",
+            "name": "Mod Menu",
+            "developer": "popai",
+            "description": "Noclip + Invisible"
+          }
+          EOF
+          cat > CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.21)
+          set(CMAKE_CXX_STANDARD 23)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+          project(ModMenu VERSION 1.0.0)
+          add_library(${PROJECT_NAME} SHARED src/main.cpp)
+          if (NOT DEFINED ENV{GEODE_SDK})
+            message(FATAL_ERROR "GEODE_SDK is not set")
+          endif()
+          add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+          setup_geode_mod(${PROJECT_NAME})
+          EOF
+          cat > src/main.cpp <<'EOF'
+          #include <Geode/Geode.hpp>
+          #include <Geode/modify/MenuLayer.hpp>
+          #include <Geode/modify/PauseLayer.hpp>
+          #include <Geode/modify/PlayLayer.hpp>
+
+          using namespace geode::prelude;
+
+          static bool isOn(char const* key) {
+              return Mod::get()->getSavedValue<bool>(key);
+          }
+
+          class ModPanel : public CCMenu {
+              CCMenuItemSpriteExtra* m_godItem = nullptr;
+              CCMenuItemSpriteExtra* m_invItem = nullptr;
+              ButtonSprite* m_godSprite = nullptr;
+              ButtonSprite* m_invSprite = nullptr;
+
+              void refresh() {
+                  m_godSprite->setColor(isOn("noclip") ? ccc3(100, 255, 100) : ccc3(255, 100, 100));
+                  m_invSprite->setColor(isOn("invisible") ? ccc3(100, 255, 100) : ccc3(255, 100, 100));
+              }
+
+              void onMod(CCObject*) {
+                  bool show = !m_godItem->isVisible();
+                  m_godItem->setVisible(show);
+                  m_invItem->setVisible(show);
+              }
+
+              void onGod(CCObject*) {
+                  Mod::get()->setSavedValue<bool>("noclip", !isOn("noclip"));
+                  refresh();
+              }
+
+              void onInvisible(CCObject*) {
+                  Mod::get()->setSavedValue<bool>("invisible", !isOn("invisible"));
+                  refresh();
+              }
+
+              bool setup() {
+                  if (!CCMenu::init()) return false;
+                  this->setPosition({65.f, CCDirector::get()->getWinSize().height - 30.f});
+
+                  auto mod = CCMenuItemSpriteExtra::create(
+                      ButtonSprite::create("MOD"), this, menu_selector(ModPanel::onMod));
+                  this->addChild(mod);
+
+                  m_godSprite = ButtonSprite::create("GodMode");
+                  m_godSprite->setScale(.65f);
+                  m_godItem = CCMenuItemSpriteExtra::create(
+                      m_godSprite, this, menu_selector(ModPanel::onGod));
+                  m_godItem->setPosition({0.f, -38.f});
+                  m_godItem->setVisible(false);
+                  this->addChild(m_godItem);
+
+                  m_invSprite = ButtonSprite::create("Invisible");
+                  m_invSprite->setScale(.65f);
+                  m_invItem = CCMenuItemSpriteExtra::create(
+                      m_invSprite, this, menu_selector(ModPanel::onInvisible));
+                  m_invItem->setPosition({0.f, -70.f});
+                  m_invItem->setVisible(false);
+                  this->addChild(m_invItem);
+
+                  refresh();
+                  return true;
+              }
+
+          public:
+              static ModPanel* make() {
+                  auto ret = new ModPanel();
+                  if (ret->setup()) {
+                      ret->autorelease();
+                      return ret;
+                  }
+                  delete ret;
+                  return nullptr;
+              }
+          };
+
+          class $modify(MyMenuLayer, MenuLayer) {
+              bool init() {
+                  if (!MenuLayer::init()) return false;
+                  if (auto panel = ModPanel::make()) this->addChild(panel, 100);
+                  return true;
+              }
+          };
+
+          class $modify(MyPauseLayer, PauseLayer) {
+              void customSetup() {
+                  PauseLayer::customSetup();
+                  if (auto panel = ModPanel::make()) this->addChild(panel, 100);
+              }
+          };
+
+          class $modify(MyPlayLayer, PlayLayer) {
+              struct Fields {
+                  bool hidden = false;
+              };
+
+              void destroyPlayer(PlayerObject* player, GameObject* object) {
+                  if (isOn("noclip") && object != m_anticheatSpike) return;
+                  PlayLayer::destroyPlayer(player, object);
+              }
+
+              void postUpdate(float dt) {
+                  PlayLayer::postUpdate(dt);
+                  if (isOn("invisible")) {
+                      if (m_player1) m_player1->setVisible(false);
+                      if (m_player2) m_player2->setVisible(false);
+                      m_fields->hidden = true;
+                  } else if (m_fields->hidden) {
+                      if (m_player1) m_player1->setVisible(true);
+                      if (m_player2) m_player2->setVisible(m_gameState.m_isDualMode);
+                      m_fields->hidden = false;
+                  }
+              }
+          };
+          EOF
+
+      - name: Build mod
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          target: ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-${{ matrix.target }}
+          path: ${{ steps.build.outputs.build-output }}
+          if-no-files-found: error
+
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create app files
+        run: |
+          mkdir -p app/src/main/java/com/popai/gdplay
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GDPlay"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.popai.gdplay'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.popai.gdplay'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <package android:name="com.geode.launcher" />
+              </queries>
+              <application
+                  android:label="GD Mod"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/popai/gdplay/MainActivity.java <<'EOF'
+          package com.popai.gdplay;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  float d = getResources().getDisplayMetrics().density;
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setBackgroundColor(Color.rgb(20, 18, 24));
+
+                  TextView title = new TextView(this);
+                  title.setText("Geometry Dash MOD");
+                  title.setTextSize(28);
+                  title.setTextColor(Color.WHITE);
+                  title.setGravity(Gravity.CENTER);
+                  title.setPadding(0, 0, 0, (int) (40 * d));
+                  root.addView(title);
+
+                  Button play = new Button(this);
+                  play.setText("▶  Играть");
+                  play.setAllCaps(false);
+                  play.setTextSize(22);
+                  play.setTextColor(Color.rgb(56, 30, 114));
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.rgb(208, 188, 255));
+                  bg.setCornerRadius(40 * d);
+                  play.setBackground(bg);
+                  play.setOnClickListener(v -> launchGame());
+                  root.addView(play, new LinearLayout.LayoutParams((int) (240 * d), (int) (72 * d)));
+
+                  setContentView(root);
+              }
+
+              private void launchGame() {
+                  Intent i = getPackageManager().getLaunchIntentForPackage("com.geode.launcher");
+                  try {
+                      if (i != null) {
+                          startActivity(i);
+                      } else {
+                          Toast.makeText(this, "Сначала установи Geode", Toast.LENGTH_LONG).show();
+                          startActivity(new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://geode-sdk.org/install")));
+                      }
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Не удалось открыть: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GD-Mod-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
